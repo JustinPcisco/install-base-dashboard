@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { parseWorkbook } from "./lib/workbookParser";
-import type { CustomerWorkbook, AggregatedRow, SupportStatus } from "./lib/types";
+import type { CustomerWorkbook} from "./lib/types";
 
 //test
 
