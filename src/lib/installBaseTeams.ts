@@ -24,13 +24,12 @@ export async function loadInstallBaseTeams(): Promise<InstallBaseTeam[]> {
 }
 
 export async function createInstallBaseTeam(name: string): Promise<InstallBaseTeam> {
-  const user = await getCurrentUser();
+  await getCurrentUser();
 
   const { data, error } = await supabase
     .from("install_base_teams")
     .insert({
       name,
-      created_by: user.id,
     })
     .select()
     .single();

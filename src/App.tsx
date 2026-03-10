@@ -317,8 +317,9 @@ async function handleUploadToInstallBaseTeam(
 
     setTeamFiles((prev) => [...uploaded, ...prev]);
   } catch (error: any) {
-    setTeamError(error.message || "Failed to upload files to install base team.");
-  } finally {
+  console.error("Install base team upload failed:", error);
+  setTeamError(error.message || "Failed to upload files to install base team.");
+}finally {
     setIsUploadingToTeam(false);
     event.target.value = "";
   }
@@ -544,7 +545,7 @@ if (!session) {
       type="file"
       accept=".xlsx,.xls,.xlsb,.csv"
       multiple
-      onChange={handleUploadToInstallBaseTeam}
+      onChange={handleUpload}
       disabled={!selectedInstallBaseTeamId || isUploadingToTeam}
     />
   </div>
@@ -611,7 +612,7 @@ if (!session) {
             type="file"
             accept=".xlsx,.xls,.xlsb,.csv"
             multiple
-            onChange={handleUpload}
+            onChange={handleUploadToInstallBaseTeam}
           />
 
           <button onClick={exportToCsv} style={buttonStyle} disabled={!selectedCustomer}>
