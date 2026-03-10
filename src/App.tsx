@@ -1,8 +1,15 @@
 import { useMemo, useState } from "react";
 import { parseWorkbook } from "./lib/workbookParser";
 import type { CustomerWorkbook} from "./lib/types";
+import { useEffect } from "react";
+import type { InstallBaseTeam, InstallBaseFile } from "./lib/installBaseTypes";
+import {
+  createInstallBaseTeam,
+  loadInstallBaseFiles,
+  loadInstallBaseTeams,
+} from "./lib/installBaseTeams";
+import { uploadWorkbookToInstallBaseTeam } from "./lib/installBaseStorage";
 
-//test
 
 type SortKey =
   | "productId"
@@ -24,6 +31,13 @@ export default function App() {
   const [sortKey, setSortKey] = useState<SortKey>("lastDateOfSupport");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
   const [isLoading, setIsLoading] = useState(false);
+  const [installBaseTeams, setInstallBaseTeams] = useState<InstallBaseTeam[]>([]);
+  const [selectedInstallBaseTeamId, setSelectedInstallBaseTeamId] = useState("");
+  const [teamFiles, setTeamFiles] = useState<InstallBaseFile[]>([]);
+  const [newTeamName, setNewTeamName] = useState("");
+  const [isCreatingTeam, setIsCreatingTeam] = useState(false);
+  const [isUploadingToTeam, setIsUploadingToTeam] = useState(false);
+  const [teamError, setTeamError] = useState("");
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === selectedCustomerId) ?? customers[0] ?? null,
@@ -117,7 +131,49 @@ const coverageValues = useMemo(() => {
     return rows;
   }, [filteredRows, sortDirection, sortKey]);
 
-  const summary = useMemo(() => {
+  const selectedInstallBaseTeam = useMemo(
+  () =>
+    installBaseTeams.find((team) => team.id === selectedInstallBaseTeamId) ?? null,
+  [installBaseTeams, selectedInstallBaseTeamId]
+);
+
+useEffect(() => {
+  async function run() {
+    try {
+      setTeamError("");
+      const teams = await loadInstallBaseTeams();
+      setInstallBaseTeams(teams);
+      if (teams.length > 0) {
+        setSelectedInstallBaseTeamId((current) => current || teams[0].id);
+      }
+    } catch (error: any) {
+      setTeamError(error.message || "Failed to load install base teams.");
+    }
+  }
+
+  run();
+}, []);
+
+useEffect(() => {
+  async function run() {
+    if (!selectedInstallBaseTeamId) {
+      setTeamFiles([]);
+      return;
+    }
+
+    try {
+      setTeamError("");
+      const files = await loadInstallBaseFiles(selectedInstallBaseTeamId);
+      setTeamFiles(files);
+    } catch (error: any) {
+      setTeamError(error.message || "Failed to load team files.");
+    }
+  }
+
+  run();
+}, [selectedInstallBaseTeamId]);
+
+const summary = useMemo(() => {
   if (!selectedCustomer) {
     return {
       distinctProducts: 0,
@@ -142,39 +198,107 @@ const coverageValues = useMemo(() => {
   };
 }, [selectedCustomer]);
 
+async function handleCreateInstallBaseTeam() {
+  if (!newTeamName.trim()) return;
+
+  try {
+    setIsCreatingTeam(true);
+    setTeamError("");
+
+    const created = await createInstallBaseTeam(newTeamName.trim());
+
+    setInstallBaseTeams((prev) => [created, ...prev]);
+    setSelectedInstallBaseTeamId(created.id);
+    setNewTeamName("");
+  } catch (error: any) {
+    setTeamError(error.message || "Failed to create install base team.");
+  } finally {
+    setIsCreatingTeam(false);
+  }
+}
+
+async function handleUploadToInstallBaseTeam(
+  event: React.ChangeEvent<HTMLInputElement>
+) {
+  const files = Array.from(event.target.files ?? []);
+  if (!files.length || !selectedInstallBaseTeamId) return;
+
+  const supportedFiles = files.filter((file) => {
+    const name = file.name.toLowerCase();
+    return (
+      name.endsWith(".xlsx") ||
+      name.endsWith(".xls") ||
+      name.endsWith(".xlsb") ||
+      name.endsWith(".csv")
+    );
+  });
+
+  if (!supportedFiles.length) return;
+
+  setIsLoading(true);
+  try {
+    const parsed = await Promise.all(supportedFiles.map(parseWorkbook));
+
+    setCustomers((prev) => {
+      const next = [...prev];
+      for (const workbook of parsed) {
+        const index = next.findIndex((c) => c.id === workbook.id);
+        if (index >= 0) next[index] = workbook;
+        else next.push(workbook);
+      }
+      return next;
+    });
+
+    setSelectedCustomerId((current) => current || parsed[0]?.id || "");
+  } finally {
+    setIsLoading(false);
+    event.target.value = "";
+  }
+}
+
   async function handleUpload(event: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(event.target.files ?? []);
-    if (!files.length) return;
+  const files = Array.from(event.target.files ?? []);
+  if (!files.length) return;
 
-    setIsLoading(true);
-    try {
-      const parsed = await Promise.all(files.map(parseWorkbook));
+  const supportedFiles = files.filter((file) => {
+    const name = file.name.toLowerCase();
+    return (
+      name.endsWith(".xlsx") ||
+      name.endsWith(".xls") ||
+      name.endsWith(".xlsb") ||
+      name.endsWith(".csv")
+    );
+  });
 
-      setCustomers((prev) => {
-        const next = [...prev];
-        for (const workbook of parsed) {
-          const index = next.findIndex((c) => c.id === workbook.id);
-          if (index >= 0) next[index] = workbook;
-          else next.push(workbook);
-        }
-        return next;
-      });
+  if (!supportedFiles.length) return;
 
-      setSelectedCustomerId((current) => current || parsed[0]?.id || "");
-    } finally {
-      setIsLoading(false);
-      event.target.value = "";
-    }
+  try {
+    setIsUploadingToTeam(true);
+    setTeamError("");
+
+    const uploaded = await Promise.all(
+      supportedFiles.map((file) =>
+        uploadWorkbookToInstallBaseTeam(selectedInstallBaseTeamId, file)
+      )
+    );
+
+    setTeamFiles((prev) => [...uploaded, ...prev]);
+  } catch (error: any) {
+    setTeamError(error.message || "Failed to upload files to install base team.");
+  } finally {
+    setIsUploadingToTeam(false);
+    event.target.value = "";
   }
+}
 
-  function toggleSort(key: SortKey) {
-    if (sortKey === key) {
-      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
-    } else {
-      setSortKey(key);
-      setSortDirection("asc");
-    }
+function toggleSort(key: SortKey) {
+  if (sortKey === key) {
+    setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+  } else {
+    setSortKey(key);
+    setSortDirection("asc");
   }
+}
 
   function exportToCsv() {
     if (!selectedCustomer) return;
@@ -223,6 +347,127 @@ const coverageValues = useMemo(() => {
         <p style={{ color: "#94a3b8", marginBottom: 20 }}>
           Upload customer Excel files and review chassis products from the Powered by Cisco Ready sheet.
         </p>
+
+    <div
+  style={{
+    border: "1px solid #334155",
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 20,
+    background: "#111827",
+  }}
+>
+  <h2 style={{ marginTop: 0, marginBottom: 12 }}>Install Base Teams</h2>
+
+  <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+    <input
+      type="text"
+      placeholder="New install base team name"
+      value={newTeamName}
+      onChange={(e) => setNewTeamName(e.target.value)}
+      style={{
+        padding: 10,
+        borderRadius: 10,
+        border: "1px solid #334155",
+        background: "#0f172a",
+        color: "white",
+        minWidth: 260,
+      }}
+    />
+
+    <button
+      onClick={handleCreateInstallBaseTeam}
+      disabled={isCreatingTeam || !newTeamName.trim()}
+      style={buttonStyle}
+    >
+      {isCreatingTeam ? "Creating..." : "Create Team"}
+    </button>
+
+    <select
+      value={selectedInstallBaseTeamId}
+      onChange={(e) => setSelectedInstallBaseTeamId(e.target.value)}
+      style={{
+        padding: 10,
+        borderRadius: 10,
+        border: "1px solid #334155",
+        background: "#0f172a",
+        color: "white",
+        minWidth: 260,
+      }}
+    >
+      <option value="">Select install base team</option>
+      {installBaseTeams.map((team) => (
+        <option key={team.id} value={team.id}>
+          {team.name}
+        </option>
+      ))}
+    </select>
+
+    <input
+      type="file"
+      accept=".xlsx,.xls,.xlsb,.csv"
+      multiple
+      onChange={handleUploadToInstallBaseTeam}
+      disabled={!selectedInstallBaseTeamId || isUploadingToTeam}
+    />
+  </div>
+
+  {selectedInstallBaseTeam ? (
+    <div style={{ color: "#cbd5e1", fontSize: 14, marginBottom: 8 }}>
+      Selected Team: <strong>{selectedInstallBaseTeam.name}</strong>
+    </div>
+  ) : (
+    <div style={{ color: "#94a3b8", fontSize: 14, marginBottom: 8 }}>
+      Choose a team to save install base files.
+    </div>
+  )}
+
+  {teamError ? (
+    <div
+      style={{
+        border: "1px solid #7f1d1d",
+        background: "#450a0a",
+        color: "#fecaca",
+        borderRadius: 10,
+        padding: 10,
+        marginBottom: 12,
+      }}
+    >
+      {teamError}
+    </div>
+  ) : null}
+
+  <div>
+    <h3 style={{ marginBottom: 8 }}>Saved Team Files</h3>
+
+    {teamFiles.length === 0 ? (
+      <div style={{ color: "#94a3b8", fontSize: 14 }}>
+        No saved files for this install base team yet.
+      </div>
+    ) : (
+      <div style={{ display: "grid", gap: 8 }}>
+        {teamFiles.map((file) => (
+          <div
+            key={file.id}
+            style={{
+              border: "1px solid #334155",
+              borderRadius: 10,
+              padding: 12,
+              background: "#0f172a",
+            }}
+          >
+            <div style={{ fontWeight: 600 }}>{file.customer_name}</div>
+            <div style={{ color: "#cbd5e1", fontSize: 13 }}>{file.original_filename}</div>
+            <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 4 }}>
+              Status: {file.parse_status}
+            </div>
+          </div>
+        ))}
+      </div>
+    )}
+  </div>
+</div>
+        
 
         <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 20, flexWrap: "wrap" }}>
           <input
