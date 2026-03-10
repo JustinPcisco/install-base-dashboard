@@ -9,6 +9,8 @@ import {
   loadInstallBaseTeams,
 } from "./lib/installBaseTeams";
 import { uploadWorkbookToInstallBaseTeam } from "./lib/installBaseStorage";
+import type { Session } from "@supabase/supabase-js";
+import { supabase } from "./lib/supabase";
 
 
 type SortKey =
@@ -38,6 +40,11 @@ export default function App() {
   const [isCreatingTeam, setIsCreatingTeam] = useState(false);
   const [isUploadingToTeam, setIsUploadingToTeam] = useState(false);
   const [teamError, setTeamError] = useState("");
+  const [session, setSession] = useState<Session | null>(null);
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [isSigningIn, setIsSigningIn] = useState(false);
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === selectedCustomerId) ?? customers[0] ?? null,
@@ -137,6 +144,10 @@ const coverageValues = useMemo(() => {
   [installBaseTeams, selectedInstallBaseTeamId]
 );
 
+<button onClick={handleSignOut} style={buttonStyle}>
+  Sign Out
+</button>
+
 useEffect(() => {
   async function run() {
     try {
@@ -152,6 +163,28 @@ useEffect(() => {
   }
 
   run();
+}, []);
+
+useEffect(() => {
+  async function loadSession() {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    setSession(session);
+  }
+
+  loadSession();
+
+  const {
+    data: { subscription },
+  } = supabase.auth.onAuthStateChange((_event, session) => {
+    setSession(session);
+  });
+
+  return () => {
+    subscription.unsubscribe();
+  };
 }, []);
 
 useEffect(() => {
@@ -339,6 +372,110 @@ function toggleSort(key: SortKey) {
     link.click();
     URL.revokeObjectURL(url);
   }
+
+  async function handleSignIn() {
+  if (!authEmail.trim() || !authPassword.trim()) return;
+
+  try {
+    setIsSigningIn(true);
+    setAuthError("");
+
+    const { error } = await supabase.auth.signInWithPassword({
+      email: authEmail.trim(),
+      password: authPassword,
+    });
+
+    if (error) throw error;
+  } catch (error: any) {
+    setAuthError(error.message || "Failed to sign in.");
+  } finally {
+    setIsSigningIn(false);
+  }
+}
+
+async function handleSignOut() {
+  await supabase.auth.signOut();
+}
+
+if (!session) {
+  return (
+    <div
+      style={{
+        minHeight: "100vh",
+        background: "#0f172a",
+        color: "white",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: 24,
+      }}
+    >
+      <div
+        style={{
+          width: "100%",
+          maxWidth: 420,
+          border: "1px solid #334155",
+          borderRadius: 16,
+          padding: 24,
+          background: "#111827",
+        }}
+      >
+        <h1 style={{ marginTop: 0, marginBottom: 8 }}>Install Base Dashboard</h1>
+        <p style={{ color: "#94a3b8", marginBottom: 20 }}>
+          Sign in to create teams and save install-base files.
+        </p>
+
+        <div style={{ display: "grid", gap: 12 }}>
+          <input
+            type="email"
+            placeholder="Email"
+            value={authEmail}
+            onChange={(e) => setAuthEmail(e.target.value)}
+            style={{
+              padding: 10,
+              borderRadius: 10,
+              border: "1px solid #334155",
+              background: "#0f172a",
+              color: "white",
+            }}
+          />
+
+          <input
+            type="password"
+            placeholder="Password"
+            value={authPassword}
+            onChange={(e) => setAuthPassword(e.target.value)}
+            style={{
+              padding: 10,
+              borderRadius: 10,
+              border: "1px solid #334155",
+              background: "#0f172a",
+              color: "white",
+            }}
+          />
+
+          <button onClick={handleSignIn} disabled={isSigningIn} style={buttonStyle}>
+            {isSigningIn ? "Signing in..." : "Sign In"}
+          </button>
+
+          {authError ? (
+            <div
+              style={{
+                border: "1px solid #7f1d1d",
+                background: "#450a0a",
+                color: "#fecaca",
+                borderRadius: 10,
+                padding: 10,
+              }}
+            >
+              {authError}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
 
   return (
     <div style={{ minHeight: "100vh", background: "#0f172a", color: "white", padding: 24 }}>
