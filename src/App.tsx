@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { parseWorkbook } from "./lib/workbookParser";
 import type { CustomerWorkbook} from "./lib/types";
 import { useEffect } from "react";
 import type { InstallBaseTeam, InstallBaseFile } from "./lib/installBaseTypes";
@@ -8,9 +7,14 @@ import {
   loadInstallBaseFiles,
   loadInstallBaseTeams,
 } from "./lib/installBaseTeams";
-import { uploadWorkbookToInstallBaseTeam } from "./lib/installBaseStorage";
+import {
+  deleteInstallBaseTeamFile,
+  uploadWorkbookToInstallBaseTeam,
+} from "./lib/installBaseStorage";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "./lib/supabase";
+import { parseWorkbook } from "./lib/workbookParser";
+import { saveParsedInstallBaseRows } from "./lib/saveParsedInstallBaseRows";
 
 
 type SortKey =
@@ -25,26 +29,28 @@ type SortKey =
 type SortDirection = "asc" | "desc";
 
 export default function App() {
-  const [customers, setCustomers] = useState<CustomerWorkbook[]>([]);
+  const [customers] = useState<CustomerWorkbook[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [search, setSearch] = useState("");
   const [businessEntityFilter, setBusinessEntityFilter] = useState("All");
   const [coverageFilter, setCoverageFilter] = useState("All");
   const [sortKey, setSortKey] = useState<SortKey>("lastDateOfSupport");
   const [sortDirection, setSortDirection] = useState<SortDirection>("asc");
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading] = useState(false);
   const [installBaseTeams, setInstallBaseTeams] = useState<InstallBaseTeam[]>([]);
   const [selectedInstallBaseTeamId, setSelectedInstallBaseTeamId] = useState("");
   const [teamFiles, setTeamFiles] = useState<InstallBaseFile[]>([]);
   const [newTeamName, setNewTeamName] = useState("");
   const [isCreatingTeam, setIsCreatingTeam] = useState(false);
   const [isUploadingToTeam, setIsUploadingToTeam] = useState(false);
+  const [deletingFileId, setDeletingFileId] = useState("");
   const [teamError, setTeamError] = useState("");
   const [session, setSession] = useState<Session | null>(null);
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authError, setAuthError] = useState("");
   const [isSigningIn, setIsSigningIn] = useState(false);
+
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === selectedCustomerId) ?? customers[0] ?? null,
@@ -268,26 +274,70 @@ async function handleUploadToInstallBaseTeam(
 
   if (!supportedFiles.length) return;
 
-  setIsLoading(true);
   try {
-    const parsed = await Promise.all(supportedFiles.map(parseWorkbook));
+    setIsUploadingToTeam(true);
+    setTeamError("");
 
-    setCustomers((prev) => {
-      const next = [...prev];
-      for (const workbook of parsed) {
-        const index = next.findIndex((c) => c.id === workbook.id);
-        if (index >= 0) next[index] = workbook;
-        else next.push(workbook);
+    const uploadedRecords = [];
+
+    for (const file of supportedFiles) {
+      const fileRecord = await uploadWorkbookToInstallBaseTeam(
+        selectedInstallBaseTeamId,
+        file
+      );
+
+      try {
+        const parsedWorkbook = await parseWorkbook(file);
+
+        await supabase
+          .from("install_base_files")
+          .update({
+            parse_status: "processing",
+            parse_error: null,
+          })
+          .eq("id", fileRecord.id);
+
+        await saveParsedInstallBaseRows(
+          selectedInstallBaseTeamId,
+          fileRecord.id,
+          parsedWorkbook
+        );
+
+        uploadedRecords.push({
+          ...fileRecord,
+          parse_status: "completed",
+          parsed_row_count: parsedWorkbook.ciscoReadyRows.length,
+          raw_row_count: parsedWorkbook.rawCiscoReadyCount,
+        });
+      } catch (parseError: any) {
+        await supabase
+          .from("install_base_files")
+          .update({
+            parse_status: "failed",
+            parse_error: parseError.message || "Failed to parse workbook.",
+            last_processed_at: new Date().toISOString(),
+          })
+          .eq("id", fileRecord.id);
+
+        uploadedRecords.push({
+          ...fileRecord,
+          parse_status: "failed",
+          parse_error: parseError.message || "Failed to parse workbook.",
+        });
       }
-      return next;
-    });
+    }
 
-    setSelectedCustomerId((current) => current || parsed[0]?.id || "");
+    const refreshedFiles = await loadInstallBaseFiles(selectedInstallBaseTeamId);
+    setTeamFiles(refreshedFiles);
+  } catch (error: any) {
+    console.error("Install base team upload failed:", error);
+    setTeamError(error.message || "Failed to upload files to install base team.");
   } finally {
-    setIsLoading(false);
+    setIsUploadingToTeam(false);
     event.target.value = "";
   }
 }
+
 
   async function handleUpload(event: React.ChangeEvent<HTMLInputElement>) {
   const files = Array.from(event.target.files ?? []);
@@ -324,6 +374,29 @@ async function handleUploadToInstallBaseTeam(
     event.target.value = "";
   }
 }
+
+async function handleDeleteInstallBaseFile(file: InstallBaseFile) {
+  const confirmed = window.confirm(
+    `Delete "${file.original_filename}" from this team?`
+  );
+
+  if (!confirmed) return;
+
+  try {
+    setDeletingFileId(file.id);
+    setTeamError("");
+
+    await deleteInstallBaseTeamFile(file);
+
+    setTeamFiles((prev) => prev.filter((item) => item.id !== file.id));
+  } catch (error: any) {
+    console.error("Failed to delete install base team file:", error);
+    setTeamError(error.message || "Failed to delete team file.");
+  } finally {
+    setDeletingFileId("");
+  }
+}
+
 
 function toggleSort(key: SortKey) {
   if (sortKey === key) {
@@ -586,20 +659,41 @@ if (!session) {
       <div style={{ display: "grid", gap: 8 }}>
         {teamFiles.map((file) => (
           <div
-            key={file.id}
-            style={{
-              border: "1px solid #334155",
-              borderRadius: 10,
-              padding: 12,
-              background: "#0f172a",
-            }}
-          >
-            <div style={{ fontWeight: 600 }}>{file.customer_name}</div>
-            <div style={{ color: "#cbd5e1", fontSize: 13 }}>{file.original_filename}</div>
-            <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 4 }}>
-              Status: {file.parse_status}
-            </div>
-          </div>
+  key={file.id}
+  style={{
+    border: "1px solid #334155",
+    borderRadius: 10,
+    padding: 12,
+    background: "#0f172a",
+  }}
+>
+  <div style={{ fontWeight: 600 }}>{file.customer_name}</div>
+  <div style={{ color: "#cbd5e1", fontSize: 13 }}>{file.original_filename}</div>
+  <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 4 }}>
+    Status: {file.parse_status}
+  </div>
+
+  {file.parse_error ? (
+    <div style={{ color: "#fecaca", fontSize: 12, marginTop: 6 }}>
+      Error: {file.parse_error}
+    </div>
+  ) : null}
+
+  <div style={{ marginTop: 10 }}>
+    <button
+      onClick={() => handleDeleteInstallBaseFile(file)}
+      disabled={deletingFileId === file.id}
+      style={{
+        ...buttonStyle,
+        background: "#450a0a",
+        border: "1px solid #7f1d1d",
+        color: "#fecaca",
+      }}
+    >
+      {deletingFileId === file.id ? "Deleting..." : "Delete"}
+    </button>
+  </div>
+</div>
         ))}
       </div>
     )}
