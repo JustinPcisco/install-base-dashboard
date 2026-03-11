@@ -278,20 +278,37 @@ async function handleUploadToInstallBaseTeam(
     setIsUploadingToTeam(true);
     setTeamError("");
 
+    console.log("Starting team upload loop", {
+      selectedInstallBaseTeamId,
+      fileCount: supportedFiles.length,
+    });
+
     for (const file of supportedFiles) {
+      console.log("Uploading file to team", { fileName: file.name });
+
       const fileRecord = await uploadWorkbookToInstallBaseTeam(
         selectedInstallBaseTeamId,
         file
       );
 
+      console.log("Created install_base_files record", fileRecord);
+
       try {
-        const { error: processingError } = await supabase
+        console.log("About to mark file as processing", { fileId: fileRecord.id });
+
+        const { data: processingData, error: processingError } = await supabase
           .from("install_base_files")
           .update({
             parse_status: "processing",
             parse_error: null,
           })
-          .eq("id", fileRecord.id);
+          .eq("id", fileRecord.id)
+          .select();
+
+        console.log("Processing update result", {
+          processingData,
+          processingError,
+        });
 
         if (processingError) {
           throw new Error(
@@ -299,35 +316,49 @@ async function handleUploadToInstallBaseTeam(
           );
         }
 
+        console.log("About to parse workbook", { fileName: file.name });
         const parsedWorkbook = await parseWorkbook(file);
+        console.log("Parsed workbook successfully", {
+          customerName: parsedWorkbook.customerName,
+          rawCiscoReadyCount: parsedWorkbook.rawCiscoReadyCount,
+          parsedRows: parsedWorkbook.ciscoReadyRows.length,
+          errors: parsedWorkbook.errors,
+        });
 
+        console.log("About to save parsed rows", { fileId: fileRecord.id });
         await saveParsedInstallBaseRows(
           selectedInstallBaseTeamId,
           fileRecord.id,
           parsedWorkbook
         );
+        console.log("Saved parsed rows successfully", { fileId: fileRecord.id });
       } catch (parseError: any) {
         console.error("Team file parse/save failed", parseError);
 
-        const { error: failedUpdateError } = await supabase
+        const { data: failedData, error: failedUpdateError } = await supabase
           .from("install_base_files")
           .update({
             parse_status: "failed",
             parse_error: parseError.message || "Failed to parse workbook.",
             last_processed_at: new Date().toISOString(),
           })
-          .eq("id", fileRecord.id);
+          .eq("id", fileRecord.id)
+          .select();
+
+        console.log("Failed status update result", {
+          failedData,
+          failedUpdateError,
+        });
 
         if (failedUpdateError) {
-          console.error(
-            "Failed to mark file as failed:",
-            failedUpdateError
-          );
+          console.error("Failed to mark file as failed:", failedUpdateError);
         }
       }
     }
 
+    console.log("Refreshing team files list");
     const refreshedFiles = await loadInstallBaseFiles(selectedInstallBaseTeamId);
+    console.log("Refreshed team files", refreshedFiles);
     setTeamFiles(refreshedFiles);
   } catch (error: any) {
     console.error("Install base team upload failed:", error);
@@ -337,7 +368,6 @@ async function handleUploadToInstallBaseTeam(
     event.target.value = "";
   }
 }
-
 
   async function handleUpload(event: React.ChangeEvent<HTMLInputElement>) {
   const files = Array.from(event.target.files ?? []);
