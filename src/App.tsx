@@ -370,41 +370,6 @@ async function handleUploadToInstallBaseTeam(
   }
 }
 
-  async function handleUpload(event: React.ChangeEvent<HTMLInputElement>) {
-  const files = Array.from(event.target.files ?? []);
-  if (!files.length) return;
-
-  const supportedFiles = files.filter((file) => {
-    const name = file.name.toLowerCase();
-    return (
-      name.endsWith(".xlsx") ||
-      name.endsWith(".xls") ||
-      name.endsWith(".xlsb") ||
-      name.endsWith(".csv")
-    );
-  });
-
-  if (!supportedFiles.length) return;
-
-  try {
-    setIsUploadingToTeam(true);
-    setTeamError("");
-
-    const uploaded = await Promise.all(
-      supportedFiles.map((file) =>
-        uploadWorkbookToInstallBaseTeam(selectedInstallBaseTeamId, file)
-      )
-    );
-
-    setTeamFiles((prev) => [...uploaded, ...prev]);
-  } catch (error: any) {
-  console.error("Install base team upload failed:", error);
-  setTeamError(error.message || "Failed to upload files to install base team.");
-}finally {
-    setIsUploadingToTeam(false);
-    event.target.value = "";
-  }
-}
 
 async function handleDeleteInstallBaseFile(file: InstallBaseFile) {
   const confirmed = window.confirm(
