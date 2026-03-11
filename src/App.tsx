@@ -259,6 +259,7 @@ async function handleCreateInstallBaseTeam() {
 async function handleUploadToInstallBaseTeam(
   event: React.ChangeEvent<HTMLInputElement>
 ) {
+  console.log("NEW TEAM UPLOAD HANDLER RUNNING");
   const files = Array.from(event.target.files ?? []);
   if (!files.length || !selectedInstallBaseTeamId) return;
 
@@ -648,7 +649,7 @@ if (!session) {
       type="file"
       accept=".xlsx,.xls,.xlsb,.csv"
       multiple
-      onChange={handleUpload}
+      onChange={handleUploadToInstallBaseTeam}
       disabled={!selectedInstallBaseTeamId || isUploadingToTeam}
     />
   </div>
