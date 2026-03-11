@@ -278,8 +278,6 @@ async function handleUploadToInstallBaseTeam(
     setIsUploadingToTeam(true);
     setTeamError("");
 
-    const uploadedRecords = [];
-
     for (const file of supportedFiles) {
       const fileRecord = await uploadWorkbookToInstallBaseTeam(
         selectedInstallBaseTeamId,
@@ -287,9 +285,7 @@ async function handleUploadToInstallBaseTeam(
       );
 
       try {
-        const parsedWorkbook = await parseWorkbook(file);
-
-        await supabase
+        const { error: processingError } = await supabase
           .from("install_base_files")
           .update({
             parse_status: "processing",
@@ -297,20 +293,23 @@ async function handleUploadToInstallBaseTeam(
           })
           .eq("id", fileRecord.id);
 
+        if (processingError) {
+          throw new Error(
+            `Failed to mark file as processing: ${processingError.message}`
+          );
+        }
+
+        const parsedWorkbook = await parseWorkbook(file);
+
         await saveParsedInstallBaseRows(
           selectedInstallBaseTeamId,
           fileRecord.id,
           parsedWorkbook
         );
-
-        uploadedRecords.push({
-          ...fileRecord,
-          parse_status: "completed",
-          parsed_row_count: parsedWorkbook.ciscoReadyRows.length,
-          raw_row_count: parsedWorkbook.rawCiscoReadyCount,
-        });
       } catch (parseError: any) {
-        await supabase
+        console.error("Team file parse/save failed", parseError);
+
+        const { error: failedUpdateError } = await supabase
           .from("install_base_files")
           .update({
             parse_status: "failed",
@@ -319,11 +318,12 @@ async function handleUploadToInstallBaseTeam(
           })
           .eq("id", fileRecord.id);
 
-        uploadedRecords.push({
-          ...fileRecord,
-          parse_status: "failed",
-          parse_error: parseError.message || "Failed to parse workbook.",
-        });
+        if (failedUpdateError) {
+          console.error(
+            "Failed to mark file as failed:",
+            failedUpdateError
+          );
+        }
       }
     }
 

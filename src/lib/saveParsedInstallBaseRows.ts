@@ -6,12 +6,17 @@ export async function saveParsedInstallBaseRows(
   fileId: string,
   workbook: CustomerWorkbook
 ) {
+  console.log("Deleting old install_base_rows", { fileId });
+
   const { error: deleteError } = await supabase
     .from("install_base_rows")
     .delete()
     .eq("install_base_file_id", fileId);
 
-  if (deleteError) throw deleteError;
+  if (deleteError) {
+    console.error("Delete install_base_rows failed", deleteError);
+    throw deleteError;
+  }
 
   const payload = workbook.ciscoReadyRows.map((row) => ({
     install_base_file_id: fileId,
@@ -27,13 +32,24 @@ export async function saveParsedInstallBaseRows(
     source_sheet_name: "Powered by Cisco Ready",
   }));
 
+  console.log("Prepared install_base_rows payload", {
+    fileId,
+    rowCount: payload.length,
+    rawRowCount: workbook.rawCiscoReadyCount,
+  });
+
   if (payload.length > 0) {
     const { error: insertError } = await supabase
       .from("install_base_rows")
       .insert(payload);
 
-    if (insertError) throw insertError;
+    if (insertError) {
+      console.error("Insert install_base_rows failed", insertError);
+      throw insertError;
+    }
   }
+
+  console.log("Marking install_base_files as completed", { fileId });
 
   const { error: updateError } = await supabase
     .from("install_base_files")
@@ -47,7 +63,10 @@ export async function saveParsedInstallBaseRows(
     })
     .eq("id", fileId);
 
-  if (updateError) throw updateError;
+  if (updateError) {
+    console.error("Update install_base_files to completed failed", updateError);
+    throw updateError;
+  }
 }
 
 function toDbDate(value: string) {
