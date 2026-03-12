@@ -48,3 +48,14 @@ export async function loadInstallBaseFiles(teamId: string): Promise<InstallBaseF
   if (error) throw error;
   return data ?? [];
 }
+
+export async function loadInstallBaseRowsForFile(fileId: string) {
+  const { data, error } = await supabase
+    .from("install_base_rows")
+    .select("*")
+    .eq("install_base_file_id", fileId)
+    .order("product_id", { ascending: true });
+
+  if (error) throw error;
+  return data ?? [];
+}

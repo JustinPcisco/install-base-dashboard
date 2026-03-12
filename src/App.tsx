@@ -5,6 +5,7 @@ import type { InstallBaseTeam, InstallBaseFile } from "./lib/installBaseTypes";
 import {
   createInstallBaseTeam,
   loadInstallBaseFiles,
+  loadInstallBaseRowsForFile,
   loadInstallBaseTeams,
 } from "./lib/installBaseTeams";
 import {
@@ -29,7 +30,7 @@ type SortKey =
 type SortDirection = "asc" | "desc";
 
 export default function App() {
-  const [customers] = useState<CustomerWorkbook[]>([]);
+  const [customers, setCustomers] = useState<CustomerWorkbook[]>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [search, setSearch] = useState("");
   const [businessEntityFilter, setBusinessEntityFilter] = useState("All");
@@ -50,6 +51,9 @@ export default function App() {
   const [authPassword, setAuthPassword] = useState("");
   const [authError, setAuthError] = useState("");
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [tableMode, setTableMode] = useState<"none" | "local" | "saved">("none");
+  const [activeSavedFileId, setActiveSavedFileId] = useState("");
+  const [activeSavedFileName, setActiveSavedFileName] = useState("");
 
 
   const selectedCustomer = useMemo(
@@ -150,10 +154,6 @@ const coverageValues = useMemo(() => {
   [installBaseTeams, selectedInstallBaseTeamId]
 );
 
-<button onClick={handleSignOut} style={buttonStyle}>
-  Sign Out
-</button>
-
 useEffect(() => {
   async function run() {
     try {
@@ -236,6 +236,54 @@ const summary = useMemo(() => {
     ).length,
   };
 }, [selectedCustomer]);
+
+
+function mapSavedRowsToCustomerWorkbook(fileName: string, rows: any[]): CustomerWorkbook {
+  return {
+    id: `saved-${fileName}`,
+    customerName: fileName.replace(/\.[^.]+$/, ""),
+    fileName,
+    availableSheets: ["Powered by Cisco Ready"],
+    rawCiscoReadyCount: rows.length,
+    filteredChassisCount: rows.length,
+    errors: [],
+    ciscoReadyRows: rows.map((row) => ({
+      productId: row.product_id ?? "",
+      description: row.description ?? "",
+      businessEntity: row.business_entity ?? "",
+      coverage: row.covered_line_status ?? "",
+      totalQuantity: row.total_quantity ?? 0,
+      lastDateOfSupport: formatDbDateToUi(row.last_date_of_support),
+      supportStatus: row.support_status ?? "Unknown",
+      daysToSupportEnd: calculateDaysToSupportEndFromDb(row.last_date_of_support),
+    })),
+  };
+}
+
+function formatDbDateToUi(value: string | null) {
+  if (!value) return "";
+  const [year, month, day] = value.split("-");
+  if (!year || !month || !day) return "";
+  return `${month}/${day}/${year}`;
+}
+
+function calculateDaysToSupportEndFromDb(value: string | null) {
+  if (!value) return null;
+
+  const date = new Date(`${value}T00:00:00`);
+  if (Number.isNaN(date.getTime())) return null;
+
+  const today = new Date();
+  const normalizedToday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate()
+  );
+
+  const diffMs = date.getTime() - normalizedToday.getTime();
+  return Math.floor(diffMs / (1000 * 60 * 60 * 24));
+}
+
 
 async function handleCreateInstallBaseTeam() {
   if (!newTeamName.trim()) return;
@@ -370,6 +418,44 @@ async function handleUploadToInstallBaseTeam(
   }
 }
 
+async function handleUpload(event: React.ChangeEvent<HTMLInputElement>) {
+  const files = Array.from(event.target.files ?? []);
+  if (!files.length) return;
+
+  const supportedFiles = files.filter((file) => {
+    const name = file.name.toLowerCase();
+    return (
+      name.endsWith(".xlsx") ||
+      name.endsWith(".xls") ||
+      name.endsWith(".xlsb") ||
+      name.endsWith(".csv")
+    );
+  });
+
+  if (!supportedFiles.length) return;
+
+  try {
+    const parsed = await Promise.all(supportedFiles.map(parseWorkbook));
+
+    setCustomers((prev) => {
+      const next = [...prev];
+      for (const workbook of parsed) {
+        const index = next.findIndex((c) => c.id === workbook.id);
+        if (index >= 0) next[index] = workbook;
+        else next.push(workbook);
+      }
+      return next;
+    });
+
+    setSelectedCustomerId((current) => current || parsed[0]?.id || "");
+    setTableMode("local");
+    setActiveSavedFileId("");
+    setActiveSavedFileName("");
+  } finally {
+    event.target.value = "";
+  }
+}
+
 
 async function handleDeleteInstallBaseFile(file: InstallBaseFile) {
   const confirmed = window.confirm(
@@ -391,6 +477,35 @@ async function handleDeleteInstallBaseFile(file: InstallBaseFile) {
   } finally {
     setDeletingFileId("");
   }
+}
+
+async function handleShowSavedFileInTable(file: InstallBaseFile) {
+  try {
+    setTeamError("");
+
+    const rows = await loadInstallBaseRowsForFile(file.id);
+    const mappedWorkbook = mapSavedRowsToCustomerWorkbook(
+      file.original_filename,
+      rows
+    );
+
+    setCustomers([mappedWorkbook]);
+    setSelectedCustomerId(mappedWorkbook.id);
+    setTableMode("saved");
+    setActiveSavedFileId(file.id);
+    setActiveSavedFileName(file.original_filename);
+  } catch (error: any) {
+    console.error("Failed to load saved file into table:", error);
+    setTeamError(error.message || "Failed to load saved file into table.");
+  }
+}
+
+function handleClearMainTable() {
+  setCustomers([]);
+  setSelectedCustomerId("");
+  setTableMode("none");
+  setActiveSavedFileId("");
+  setActiveSavedFileName("");
 }
 
 
@@ -550,10 +665,27 @@ if (!session) {
   return (
     <div style={{ minHeight: "100vh", background: "#0f172a", color: "white", padding: 24 }}>
       <div style={{ maxWidth: 1700, margin: "0 auto" }}>
-        <h1 style={{ fontSize: 32, marginBottom: 8 }}>Install Base Dashboard</h1>
-        <p style={{ color: "#94a3b8", marginBottom: 20 }}>
-          Upload customer Excel files and review chassis products from the Powered by Cisco Ready sheet.
-        </p>
+        <div
+  style={{
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    gap: 12,
+    marginBottom: 20,
+    flexWrap: "wrap",
+  }}
+>
+  <div>
+    <h1 style={{ fontSize: 32, marginBottom: 8 }}>Install Base Dashboard</h1>
+    <p style={{ color: "#94a3b8", marginBottom: 0 }}>
+      Upload customer Excel files and review chassis products from the Powered by Cisco Ready sheet.
+    </p>
+  </div>
+
+  <button onClick={handleSignOut} style={buttonStyle}>
+    Sign Out
+  </button>
+</div>
 
     <div
   style={{
@@ -675,20 +807,34 @@ if (!session) {
     </div>
   ) : null}
 
-  <div style={{ marginTop: 10 }}>
-    <button
-      onClick={() => handleDeleteInstallBaseFile(file)}
-      disabled={deletingFileId === file.id}
-      style={{
-        ...buttonStyle,
-        background: "#450a0a",
-        border: "1px solid #7f1d1d",
-        color: "#fecaca",
-      }}
-    >
-      {deletingFileId === file.id ? "Deleting..." : "Delete"}
-    </button>
-  </div>
+  <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+  <button
+    onClick={() => handleShowSavedFileInTable(file)}
+    style={{
+      ...buttonStyle,
+      background: activeSavedFileId === file.id ? "#1e3a8a" : "#111827",
+      border:
+        activeSavedFileId === file.id
+          ? "1px solid #3b82f6"
+          : "1px solid #334155",
+    }}
+  >
+    {activeSavedFileId === file.id ? "Showing in Table" : "Show in Table"}
+  </button>
+
+  <button
+    onClick={() => handleDeleteInstallBaseFile(file)}
+    disabled={deletingFileId === file.id}
+    style={{
+      ...buttonStyle,
+      background: "#450a0a",
+      border: "1px solid #7f1d1d",
+      color: "#fecaca",
+    }}
+  >
+    {deletingFileId === file.id ? "Deleting..." : "Delete"}
+  </button>
+</div>
 </div>
         ))}
       </div>
@@ -702,7 +848,7 @@ if (!session) {
             type="file"
             accept=".xlsx,.xls,.xlsb,.csv"
             multiple
-            onChange={handleUploadToInstallBaseTeam}
+            onChange={handleUpload}
           />
 
           <button onClick={exportToCsv} style={buttonStyle} disabled={!selectedCustomer}>
@@ -766,6 +912,37 @@ if (!session) {
                 <div style={valueStyle}>{summary.expiredProducts}</div>
               </div>
             </div>
+
+{tableMode !== "none" ? (
+  <div
+    style={{
+      border: "1px solid #334155",
+      borderRadius: 12,
+      padding: 12,
+      marginBottom: 16,
+      background: "#111827",
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center",
+      gap: 12,
+      flexWrap: "wrap",
+    }}
+  >
+    <div style={{ color: "#cbd5e1", fontSize: 14 }}>
+      {tableMode === "saved" ? (
+        <>
+          Viewing saved team file: <strong>{activeSavedFileName}</strong>
+        </>
+      ) : (
+        <>Viewing local uploaded file</>
+      )}
+    </div>
+
+    <button onClick={handleClearMainTable} style={buttonStyle}>
+      Clear Table
+    </button>
+  </div>
+) : null}
 
             {selectedCustomer ? (
               <>

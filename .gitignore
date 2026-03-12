@@ -24,3 +24,21 @@ dist-ssr
 *.sw?
 .vercel
 .env*.local
+
+# Environment variables
+.env
+.env.local
+.env.development
+.env.production
+
+# Vercel environment files
+.vercel
+
+# Supabase local files
+.supabase
+
+# Node
+node_modules
+
+# Build outputs
+dist
