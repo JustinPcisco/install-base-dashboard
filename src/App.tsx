@@ -12,10 +12,12 @@ import {
   deleteInstallBaseTeamFile,
   uploadWorkbookToInstallBaseTeam,
 } from "./lib/installBaseStorage";
-import type { Session } from "@supabase/supabase-js";
-import { supabase } from "./lib/supabase";
 import { parseWorkbook } from "./lib/workbookParser";
 import { saveParsedInstallBaseRows } from "./lib/saveParsedInstallBaseRows";
+import {
+  markInstallBaseFileFailed,
+  markInstallBaseFileProcessing,
+} from "./lib/installBaseFileStatus";
 
 
 type SortKey =
@@ -46,14 +48,10 @@ export default function App() {
   const [isUploadingToTeam, setIsUploadingToTeam] = useState(false);
   const [deletingFileId, setDeletingFileId] = useState("");
   const [teamError, setTeamError] = useState("");
-  const [session, setSession] = useState<Session | null>(null);
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authError, setAuthError] = useState("");
-  const [isSigningIn, setIsSigningIn] = useState(false);
   const [tableMode, setTableMode] = useState<"none" | "local" | "saved">("none");
   const [activeSavedFileId, setActiveSavedFileId] = useState("");
   const [activeSavedFileName, setActiveSavedFileName] = useState("");
+  const [teamSectionTab, setTeamSectionTab] = useState<"setup" | "files">("setup");
 
 
   const selectedCustomer = useMemo(
@@ -163,34 +161,17 @@ useEffect(() => {
       if (teams.length > 0) {
         setSelectedInstallBaseTeamId((current) => current || teams[0].id);
       }
-    } catch (error: any) {
-      setTeamError(error.message || "Failed to load install base teams.");
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : "Failed to load install base teams.";
+      setTeamError(
+        /failed to fetch|networkerror|load failed/i.test(msg)
+          ? `${msg} Start the SQLite API with npm run dev (API + Vite) or npm run server.`
+          : msg
+      );
     }
   }
 
   run();
-}, []);
-
-useEffect(() => {
-  async function loadSession() {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    setSession(session);
-  }
-
-  loadSession();
-
-  const {
-    data: { subscription },
-  } = supabase.auth.onAuthStateChange((_event, session) => {
-    setSession(session);
-  });
-
-  return () => {
-    subscription.unsubscribe();
-  };
 }, []);
 
 useEffect(() => {
@@ -345,25 +326,7 @@ async function handleUploadToInstallBaseTeam(
       try {
         console.log("About to mark file as processing", { fileId: fileRecord.id });
 
-        const { data: processingData, error: processingError } = await supabase
-          .from("install_base_files")
-          .update({
-            parse_status: "processing",
-            parse_error: null,
-          })
-          .eq("id", fileRecord.id)
-          .select();
-
-        console.log("Processing update result", {
-          processingData,
-          processingError,
-        });
-
-        if (processingError) {
-          throw new Error(
-            `Failed to mark file as processing: ${processingError.message}`
-          );
-        }
+        await markInstallBaseFileProcessing(fileRecord.id);
 
         console.log("About to parse workbook", { fileName: file.name });
         const parsedWorkbook = await parseWorkbook(file);
@@ -384,23 +347,15 @@ async function handleUploadToInstallBaseTeam(
       } catch (parseError: any) {
         console.error("Team file parse/save failed", parseError);
 
-        const { data: failedData, error: failedUpdateError } = await supabase
-          .from("install_base_files")
-          .update({
-            parse_status: "failed",
-            parse_error: parseError.message || "Failed to parse workbook.",
-            last_processed_at: new Date().toISOString(),
-          })
-          .eq("id", fileRecord.id)
-          .select();
-
-        console.log("Failed status update result", {
-          failedData,
-          failedUpdateError,
-        });
-
-        if (failedUpdateError) {
-          console.error("Failed to mark file as failed:", failedUpdateError);
+        try {
+          await markInstallBaseFileFailed(
+            fileRecord.id,
+            parseError instanceof Error
+              ? parseError.message
+              : "Failed to parse workbook."
+          );
+        } catch (e) {
+          console.error("Failed to mark file as failed:", e);
         }
       }
     }
@@ -558,113 +513,18 @@ function toggleSort(key: SortKey) {
     URL.revokeObjectURL(url);
   }
 
-  async function handleSignIn() {
-  if (!authEmail.trim() || !authPassword.trim()) return;
-
-  try {
-    setIsSigningIn(true);
-    setAuthError("");
-
-    const { error } = await supabase.auth.signInWithPassword({
-      email: authEmail.trim(),
-      password: authPassword,
-    });
-
-    if (error) throw error;
-  } catch (error: any) {
-    setAuthError(error.message || "Failed to sign in.");
-  } finally {
-    setIsSigningIn(false);
-  }
-}
-
-async function handleSignOut() {
-  await supabase.auth.signOut();
-}
-
-if (!session) {
   return (
     <div
       style={{
         minHeight: "100vh",
+        width: "100%",
+        boxSizing: "border-box",
         background: "#0f172a",
         color: "white",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
         padding: 24,
       }}
     >
-      <div
-        style={{
-          width: "100%",
-          maxWidth: 420,
-          border: "1px solid #334155",
-          borderRadius: 16,
-          padding: 24,
-          background: "#111827",
-        }}
-      >
-        <h1 style={{ marginTop: 0, marginBottom: 8 }}>Install Base Dashboard</h1>
-        <p style={{ color: "#94a3b8", marginBottom: 20 }}>
-          Sign in to create teams and save install-base files.
-        </p>
-
-        <div style={{ display: "grid", gap: 12 }}>
-          <input
-            type="email"
-            placeholder="Email"
-            value={authEmail}
-            onChange={(e) => setAuthEmail(e.target.value)}
-            style={{
-              padding: 10,
-              borderRadius: 10,
-              border: "1px solid #334155",
-              background: "#0f172a",
-              color: "white",
-            }}
-          />
-
-          <input
-            type="password"
-            placeholder="Password"
-            value={authPassword}
-            onChange={(e) => setAuthPassword(e.target.value)}
-            style={{
-              padding: 10,
-              borderRadius: 10,
-              border: "1px solid #334155",
-              background: "#0f172a",
-              color: "white",
-            }}
-          />
-
-          <button onClick={handleSignIn} disabled={isSigningIn} style={buttonStyle}>
-            {isSigningIn ? "Signing in..." : "Sign In"}
-          </button>
-
-          {authError ? (
-            <div
-              style={{
-                border: "1px solid #7f1d1d",
-                background: "#450a0a",
-                color: "#fecaca",
-                borderRadius: 10,
-                padding: 10,
-              }}
-            >
-              {authError}
-            </div>
-          ) : null}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-  return (
-    <div style={{ minHeight: "100vh", background: "#0f172a", color: "white", padding: 24 }}>
-      <div style={{ maxWidth: 1700, margin: "0 auto" }}>
+      <div style={{ width: "100%", maxWidth: "100%", margin: 0, boxSizing: "border-box" }}>
         <div
   style={{
     display: "flex",
@@ -682,9 +542,6 @@ if (!session) {
     </p>
   </div>
 
-  <button onClick={handleSignOut} style={buttonStyle}>
-    Sign Out
-  </button>
 </div>
 
     <div
@@ -696,8 +553,34 @@ if (!session) {
     background: "#111827",
   }}
 >
-  <h2 style={{ marginTop: 0, marginBottom: 12 }}>Install Base Teams</h2>
+  <h2 style={{ marginTop: 0, marginBottom: 10 }}>Install Base Teams</h2>
 
+  <div
+    role="tablist"
+    aria-label="Install base team sections"
+    style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}
+  >
+    <button
+      type="button"
+      role="tab"
+      aria-selected={teamSectionTab === "setup"}
+      onClick={() => setTeamSectionTab("setup")}
+      style={teamSectionTab === "setup" ? tabActiveStyle : tabInactiveStyle}
+    >
+      Team & upload
+    </button>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={teamSectionTab === "files"}
+      onClick={() => setTeamSectionTab("files")}
+      style={teamSectionTab === "files" ? tabActiveStyle : tabInactiveStyle}
+    >
+      Saved files ({teamFiles.length})
+    </button>
+  </div>
+
+  {teamSectionTab === "setup" ? (
   <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
     <input
       type="text"
@@ -742,24 +625,39 @@ if (!session) {
       ))}
     </select>
 
-    <input
-      type="file"
-      accept=".xlsx,.xls,.xlsb,.csv"
-      multiple
-      onChange={handleUploadToInstallBaseTeam}
-      disabled={!selectedInstallBaseTeamId || isUploadingToTeam}
-    />
+    <label
+      style={{
+        display: "inline-flex",
+        flexDirection: "column",
+        gap: 6,
+        color: "#94a3b8",
+        fontSize: 13,
+        cursor: !selectedInstallBaseTeamId || isUploadingToTeam ? "not-allowed" : "pointer",
+      }}
+    >
+      <span>Batch upload for team (saved to SQLite)</span>
+      <input
+        type="file"
+        accept=".xlsx,.xls,.xlsb,.csv"
+        multiple
+        onChange={handleUploadToInstallBaseTeam}
+        disabled={!selectedInstallBaseTeamId || isUploadingToTeam}
+      />
+    </label>
   </div>
+  ) : null}
 
-  {selectedInstallBaseTeam ? (
+  {teamSectionTab === "setup" && selectedInstallBaseTeam ? (
     <div style={{ color: "#cbd5e1", fontSize: 14, marginBottom: 8 }}>
       Selected Team: <strong>{selectedInstallBaseTeam.name}</strong>
     </div>
-  ) : (
+  ) : null}
+
+  {teamSectionTab === "setup" && !selectedInstallBaseTeam ? (
     <div style={{ color: "#94a3b8", fontSize: 14, marginBottom: 8 }}>
       Choose a team to save install base files.
     </div>
-  )}
+  ) : null}
 
   {teamError ? (
     <div
@@ -776,70 +674,94 @@ if (!session) {
     </div>
   ) : null}
 
-  <div>
-    <h3 style={{ marginBottom: 8 }}>Saved Team Files</h3>
-
-    {teamFiles.length === 0 ? (
+  {teamSectionTab === "files" ? (
+  <div role="tabpanel" aria-label="Saved team files">
+    <p style={{ color: "#94a3b8", fontSize: 13, marginTop: 0, marginBottom: 10 }}>
+      Files for the selected team. Scroll if the list is long.
+    </p>
+    {!selectedInstallBaseTeamId ? (
+      <div style={{ color: "#94a3b8", fontSize: 14 }}>Select a team first.</div>
+    ) : teamFiles.length === 0 ? (
       <div style={{ color: "#94a3b8", fontSize: 14 }}>
         No saved files for this install base team yet.
       </div>
     ) : (
-      <div style={{ display: "grid", gap: 8 }}>
+      <div
+        style={{
+          maxHeight: "min(360px, 42vh)",
+          overflowY: "auto",
+          overflowX: "hidden",
+          paddingRight: 6,
+          display: "grid",
+          gap: 8,
+          border: "1px solid #1e293b",
+          borderRadius: 10,
+          padding: 10,
+          background: "#0f172a",
+        }}
+      >
         {teamFiles.map((file) => (
           <div
-  key={file.id}
-  style={{
-    border: "1px solid #334155",
-    borderRadius: 10,
-    padding: 12,
-    background: "#0f172a",
-  }}
->
-  <div style={{ fontWeight: 600 }}>{file.customer_name}</div>
-  <div style={{ color: "#cbd5e1", fontSize: 13 }}>{file.original_filename}</div>
-  <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 4 }}>
-    Status: {file.parse_status}
-  </div>
+            key={file.id}
+            style={{
+              border: "1px solid #334155",
+              borderRadius: 8,
+              padding: 10,
+              background: "#111827",
+            }}
+          >
+            <div style={{ fontWeight: 600, fontSize: 14 }}>{file.customer_name}</div>
+            <div style={{ color: "#cbd5e1", fontSize: 12 }}>{file.original_filename}</div>
+            <div style={{ color: "#94a3b8", fontSize: 11, marginTop: 4 }}>
+              Status: {file.parse_status}
+            </div>
 
-  {file.parse_error ? (
-    <div style={{ color: "#fecaca", fontSize: 12, marginTop: 6 }}>
-      Error: {file.parse_error}
-    </div>
-  ) : null}
+            {file.parse_error ? (
+              <div style={{ color: "#fecaca", fontSize: 11, marginTop: 6 }}>
+                Error: {file.parse_error}
+              </div>
+            ) : null}
 
-  <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-  <button
-    onClick={() => handleShowSavedFileInTable(file)}
-    style={{
-      ...buttonStyle,
-      background: activeSavedFileId === file.id ? "#1e3a8a" : "#111827",
-      border:
-        activeSavedFileId === file.id
-          ? "1px solid #3b82f6"
-          : "1px solid #334155",
-    }}
-  >
-    {activeSavedFileId === file.id ? "Showing in Table" : "Show in Table"}
-  </button>
+            <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() => handleShowSavedFileInTable(file)}
+                style={{
+                  ...buttonStyle,
+                  padding: "8px 12px",
+                  fontSize: 13,
+                  background: activeSavedFileId === file.id ? "#1e3a8a" : "#111827",
+                  border:
+                    activeSavedFileId === file.id
+                      ? "1px solid #3b82f6"
+                      : "1px solid #334155",
+                }}
+              >
+                {activeSavedFileId === file.id ? "Showing in Table" : "Show in Table"}
+              </button>
 
-  <button
-    onClick={() => handleDeleteInstallBaseFile(file)}
-    disabled={deletingFileId === file.id}
-    style={{
-      ...buttonStyle,
-      background: "#450a0a",
-      border: "1px solid #7f1d1d",
-      color: "#fecaca",
-    }}
-  >
-    {deletingFileId === file.id ? "Deleting..." : "Delete"}
-  </button>
-</div>
-</div>
+              <button
+                type="button"
+                onClick={() => handleDeleteInstallBaseFile(file)}
+                disabled={deletingFileId === file.id}
+                style={{
+                  ...buttonStyle,
+                  padding: "8px 12px",
+                  fontSize: 13,
+                  background: "#450a0a",
+                  border: "1px solid #7f1d1d",
+                  color: "#fecaca",
+                }}
+              >
+                {deletingFileId === file.id ? "Deleting..." : "Delete"}
+              </button>
+            </div>
+          </div>
         ))}
       </div>
     )}
   </div>
+  ) : null}
 </div>
         
 
@@ -1263,6 +1185,23 @@ const buttonStyle: React.CSSProperties = {
   background: "#111827",
   color: "white",
   cursor: "pointer",
+};
+
+const tabInactiveStyle: React.CSSProperties = {
+  padding: "8px 14px",
+  borderRadius: 8,
+  border: "1px solid #334155",
+  background: "#0f172a",
+  color: "#94a3b8",
+  cursor: "pointer",
+  fontSize: 14,
+};
+
+const tabActiveStyle: React.CSSProperties = {
+  ...tabInactiveStyle,
+  color: "#fff",
+  background: "#1e3a8a",
+  border: "1px solid #3b82f6",
 };
 
 const clickableThStyle: React.CSSProperties = {

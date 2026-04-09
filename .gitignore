@@ -42,3 +42,6 @@ node_modules
 
 # Build outputs
 dist
+
+# Local SQLite database (Install Base API)
+data/
