@@ -72,3 +72,4 @@ export default defineConfig([
 ])
 ```
 # install-base-dashboard
+# install-base-dashboard
